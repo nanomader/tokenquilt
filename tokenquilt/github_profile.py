@@ -2,11 +2,12 @@
 
 import base64
 import json
+import os
 import re
 import subprocess
 from pathlib import Path
 
-from card import MARKER
+from tokenquilt.card import MARKER
 
 
 def github(path, body=None, optional=False):
@@ -21,6 +22,7 @@ def github(path, body=None, optional=False):
         text=True,
         timeout=40,
         cwd=Path.home(),
+        env=dict(os.environ, GH_PROMPT_DISABLED="1"),
     )
     if result.returncode:
         if optional and "HTTP 404" in result.stderr:
@@ -36,7 +38,7 @@ def validate_owner(owner):
         raise ValueError("Use your GitHub login, for example octocat.")
 
 
-def publish(owner, svg):
+def publish(owner, svg, *, dry_run=False):
     validate_owner(owner)
     user = github("user")
     if user["login"].lower() != owner.lower():
@@ -48,6 +50,7 @@ def publish(owner, svg):
         raise ValueError("Expected a public GitHub profile repository matching your login.")
     path = repo + "/contents/tokenquilt.svg"
     old = github(path, optional=True)
+    url = f"https://github.com/{owner}/{owner}/blob/{info['default_branch']}/tokenquilt.svg"
     committer = {"name": owner, "email": f"{user['id']}+{owner}@users.noreply.github.com"}
     author = {"name": "TokenQuilt", "email": "sync@tokenquilt.invalid"}
     body = {
@@ -66,9 +69,10 @@ def publish(owner, svg):
             raise ValueError("Another tokenquilt.svg exists. Move it before publishing.")
         previous = base64.b64decode(old["content"]).decode()
         if previous == svg:
-            return "Card already current"
+            return {"change": "unchanged", "url": url}
         if MARKER not in previous:
             raise ValueError("Another tokenquilt.svg exists. Move it before publishing.")
         body["sha"] = old["sha"]
-    github(path, body)
-    return f"Updated https://github.com/{owner}/{owner}/blob/{info['default_branch']}/tokenquilt.svg"
+    if not dry_run:
+        github(path, body)
+    return {"change": "create" if old is None else "update", "url": url}

@@ -3,6 +3,7 @@
 import hashlib
 import json
 import sqlite3
+from contextlib import closing, contextmanager
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from pathlib import Path
@@ -64,14 +65,15 @@ def observations(projects, first_day, last_day):
                     yield digest, sum(values), values[-1], day.isoformat()
 
 
-def read_claude(projects: Path, today: date, archive: Path, *, save=False):
+@contextmanager
+def claude_session(projects: Path, today: date, archive: Path, *, save=False):
     """Retain one year of counts through transcript cleanup. Previews never write."""
     if not projects.is_dir():
         raise ValueError("No Claude Code projects folder. Run Claude Code on this Mac first.")
     first_day = today - timedelta(days=364)
-    db = sqlite3.connect(archive if save else ":memory:")
+    db = sqlite3.connect(":memory:")
     try:
-        if not save and archive.is_file():
+        if archive.is_file():
             source = sqlite3.connect(archive.as_uri() + "?mode=ro", uri=True)
             try:
                 source.backup(db)
@@ -102,6 +104,11 @@ def read_claude(projects: Path, today: date, archive: Path, *, save=False):
                 output += generated
             if not daily:
                 raise ValueError("No Claude Code usage found in the last year. Check your local sessions.")
-            return ClaudeCode(daily, output)
+        # Do not persist new observations until the caller has checked the exact
+        # preview and the destination repository has accepted the banner.
+        yield ClaudeCode(daily, output)
+        if save:
+            with closing(sqlite3.connect(archive)) as destination:
+                db.backup(destination)
     finally:
         db.close()

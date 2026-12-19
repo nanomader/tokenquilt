@@ -1,12 +1,15 @@
-# TokenQuilt · Show ChatGPT and Claude Code activity on GitHub
+# TokenQuilt · Show AI token activity on GitHub
 
 ![A quilt of glowing squares forms the northern lights above a mountain cabin.](banner.jpg)
 
-Turn your token history into a GitHub profile banner. Choose **ChatGPT**, **Claude Code** or **both**. Your Mac updates it daily.
+Show activity from **ChatGPT**, **Claude Code** or both in one GitHub profile banner. Preview it locally, then let your Mac refresh it daily. Free, with no hosted service.
 
-**[Download TokenQuilt for Mac](https://github.com/nanomader/tokenquilt/releases/latest/download/TokenQuilt.dmg)** · [Setup](#setup) · [Live ChatGPT example](https://github.com/nanomader)
+```sh
+brew install nanomader/tap/tokenquilt
+tokenquilt preview -o preview.svg
+```
 
-Free and open source. Signed and notarized for macOS 13 or later on Apple silicon and Intel.
+[Setup](#setup) · [Use with an agent](#use-with-an-agent) · [Live ChatGPT example](https://github.com/nanomader)
 
 ## Pick a layout
 
@@ -37,21 +40,34 @@ All six examples use fictional data.
 
 ## Setup
 
-You need [Python 3.9 or newer](https://www.python.org/downloads/macos/), [GitHub CLI](https://cli.github.com/) with `gh auth login`, and a public [profile repository](https://docs.github.com/en/account-and-profile/how-tos/profile-customization/managing-your-profile-readme) named after your GitHub login.
+Homebrew installs Python and [GitHub CLI](https://cli.github.com/). Run `gh auth login` and create a public [profile repository](https://docs.github.com/en/account-and-profile/how-tos/profile-customization/managing-your-profile-readme) named after your GitHub login.
 
-* **ChatGPT** needs a recent [Codex CLI](https://learn.chatgpt.com/docs/codex/cli) signed in with `codex login`.
-* **Claude Code** needs local [Claude Code sessions](https://code.claude.com/docs/en/how-claude-code-works). No API key or public Claude profile is needed.
+* **ChatGPT** needs [Codex CLI](https://learn.chatgpt.com/docs/codex/cli) signed in with `codex login`.
+* **Claude Code** reads [local sessions](https://code.claude.com/docs/en/how-claude-code-works). It needs no public profile or API key.
 
-1. Open the [disk image](https://github.com/nanomader/tokenquilt/releases/latest/download/TokenQuilt.dmg), drag TokenQuilt to Applications and open it.
-2. Choose a source and period, then click **Preview**. Check the totals before sharing.
-3. Enter your GitHub login and click **Publish and update daily**.
-4. Paste this line into your profile README once.
+Choose `--source codex`, `--source claude` or `--source both` and `--days 365` or `--days 90`. New installations default to ChatGPT and 365 days. Later commands reuse your saved choices.
+
+Replace `octocat` with your GitHub login. These commands let you inspect the banner and check the destination before publishing.
+
+```sh
+tokenquilt preview --source both --days 90 -o preview.svg
+open preview.svg
+tokenquilt setup octocat --source both --days 90
+```
+
+When the preview looks right, publish it and start daily updates.
+
+```sh
+tokenquilt setup octocat --source both --days 90 --publish
+```
+
+Add this line to your profile README once.
 
 ```md
 [![Token activity](tokenquilt.svg)](https://github.com/nanomader/tokenquilt)
 ```
 
-To switch layouts or upgrade an existing updater, preview and publish again. The README link stays the same.
+Your Mac checks around 8:10 each morning, catches up at login or wake and retries hourly on failure. Unchanged banners create no commits. Add `--manual` to both setup commands on Linux or to manage your own schedule.
 
 <details>
 <summary>What becomes public?</summary>
@@ -60,35 +76,29 @@ Only `tokenquilt.svg` goes to GitHub. Its labels, totals, dates and activity pat
 
 **ChatGPT** uses the [Codex app server](https://learn.chatgpt.com/docs/app-server) for workspace totals. The year view shows lifetime stats alongside 365 days of activity. Changing your Codex account or workspace pauses updates.
 
-**Claude Code** counts input, output, cache reads and cache writes from all accounts in `~/.claude/projects`. Dots mark days before the first available record. Missing logs can leave gaps. These are local counts, so the two sources keep separate totals.
+**Claude Code** counts input, output, cache reads and cache writes from all accounts in `~/.claude/projects`. Set `CLAUDE_CONFIG_DIR` before preview and setup to use another folder. Dots mark days before the first available record. Missing logs can leave gaps. These are local counts, so the two sources keep separate totals.
 
-When enabled, the updater saves hashed message IDs, dates and token counts on your Mac to retain up to 365 days as logs expire. Switching sources keeps this archive. **Remove updater** deletes it and stops updates. The public file stays in place.
-
-</details>
-
-<details>
-<summary>Use the command line</summary>
-
-```sh
-git clone https://github.com/nanomader/tokenquilt.git
-cd tokenquilt
-python3 tokenquilt.py preview --source both --days 90 > preview.svg
-open preview.svg
-```
-
-Replace `octocat` with your GitHub login. This publishes immediately and enables daily updates on macOS.
-
-```sh
-python3 tokenquilt.py install octocat --source both --days 90
-```
-
-Both commands accept `--source codex|claude|both` and `--days 365|90`. The defaults are ChatGPT and 365 days. Set `CLAUDE_CONFIG_DIR` before preview and install to use a custom Claude folder.
-
-* `python3 tokenquilt.py sync` refreshes the installed banner now.
-* `python3 tokenquilt.py uninstall` removes the updater and saved counts.
+When enabled, the updater saves hashed message IDs, dates and token counts on your Mac to retain up to 365 days as logs expire. Switching sources keeps this archive. `tokenquilt uninstall` deletes it and stops updates. The public file stays in place.
 
 </details>
 
-Your Mac checks around 8:10 each morning, catches up at login or wake and retries hourly after failures. Unchanged banners create no commits. You can quit the app.
+## Use with an agent
 
-[MIT license](LICENSE) · [Build and test](DEVELOPMENT.md) · [Icon credits](icons/README.md)
+```sh
+tokenquilt status --json
+tokenquilt preview -o preview.svg --json
+tokenquilt setup octocat --json
+```
+
+Check the login, source, period and SVG. After approval, pass the `sha256` from **preview** to `tokenquilt setup octocat --publish --expected-preview SHA256 --json`. Keep the same source and period throughout. A changed banner stops publication. [See the agent guide](AGENTS.md).
+
+| Command | Effect |
+| --- | --- |
+| `tokenquilt status` | Show saved options, schedule and last successful update |
+| `tokenquilt sync --dry-run` | Check GitHub for a change without writing |
+| `tokenquilt sync` | Publish now if the banner changed |
+| `tokenquilt uninstall` | Stop updates and remove local settings and counts |
+
+**Upgrading from 1.x** Run `tokenquilt setup YOUR_LOGIN` to check your saved choices, then repeat with `--publish`. This replaces the old job. You can remove the desktop app. The daily job uses the new version after each `brew upgrade tokenquilt`.
+
+[MIT license](LICENSE) · [Build and test](DEVELOPMENT.md) · [Icon credits](tokenquilt/icons/README.md)

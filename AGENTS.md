@@ -1,0 +1,15 @@
+# TokenQuilt for coding agents
+
+Use the installed `tokenquilt` command. Install with `brew install nanomader/tap/tokenquilt` if needed. No desktop app or interactive input is required by TokenQuilt.
+
+1. Read `tokenquilt status --json`. Confirm the owner and selected data sources. Only select Claude Code when requested. Its local logs can span accounts.
+2. Run `tokenquilt preview --source codex --days 365 -o preview.svg --json` with the requested options. Inspect the SVG and retain the returned `sha256`.
+3. Check `tokenquilt setup LOGIN --source codex --days 365 --json`. This reads GitHub and reports the planned change. Add `--manual` for external scheduling. Keep the options consistent across commands.
+4. Only when public sharing is authorized, repeat setup with `--publish --expected-preview SHA256`. Use the digest from the reviewed SVG. If it changed, review a new preview.
+5. Check `tokenquilt status --json` and `tokenquilt sync --dry-run --json`. A successful setup returns a `readme` snippet. Editing the profile README is a separate action.
+
+Use `--json` before or after a command. Each operation writes one object to stdout with `ok`, `command` and `version`. Exit code 0 means success, 1 means an operation failed and 2 means invalid arguments. On failure inspect `error.code` and `error.message`. A setup error after GitHub accepted the file can leave it public. Check the schedule and retry with the same choices.
+
+`sync` and `daily` can write to GitHub. `uninstall` deletes local counts, including records that may have expired from Claude Code. Never commit user previews, account settings, logs or credentials.
+
+For source changes, run `python3 -B -m unittest -v`. Keep the six fictional examples reproducible. See [DEVELOPMENT.md](DEVELOPMENT.md).

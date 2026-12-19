@@ -6,9 +6,9 @@ from pathlib import Path
 from random import Random
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from card import render
-from claude_usage import ClaudeCode
-from codex_usage import ChatGPT
+from tokenquilt.card import render
+from tokenquilt.claude_usage import ClaudeCode
+from tokenquilt.codex_usage import ChatGPT
 
 
 def sample(rng, end, peak, streak):

@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
 
-from version import VERSION
+from tokenquilt import VERSION
 
 
 @dataclass(frozen=True)
@@ -28,7 +28,9 @@ def count(value):
 
 
 def parse_usage(response):
-    summary = response.get("summary") or {}
+    if not isinstance(response, dict) or not isinstance(response.get("summary"), dict):
+        raise TypeError("Invalid ChatGPT usage. Update Codex CLI and try again.")
+    summary = response["summary"]
     daily = {}
     for bucket in response.get("dailyUsageBuckets") or []:
         day = date.fromisoformat(bucket["startDate"])
@@ -49,8 +51,9 @@ def parse_usage(response):
 
 
 def identity(response):
-    user = response.get("userId")
-    workspace = (response.get("workspaceRouting") or {}).get("chatgptAccountId")
+    user = response.get("userId") if isinstance(response, dict) else None
+    routing = response.get("workspaceRouting") if user else None
+    workspace = routing.get("chatgptAccountId") if isinstance(routing, dict) else None
     if not user or not workspace:
         raise ValueError("Update Codex CLI and sign in with ChatGPT using codex login.")
     return hashlib.sha256(f"{user}\n{workspace}".encode()).hexdigest()
@@ -67,7 +70,7 @@ def request(server, method, request_id=None, params=None):
         return
     for line in server.stdout:
         response = json.loads(line)
-        if response.get("id") == request_id:
+        if isinstance(response, dict) and response.get("id") == request_id:
             if "result" in response:
                 return response["result"]
             break

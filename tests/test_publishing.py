@@ -2,13 +2,13 @@ import base64
 import unittest
 from unittest.mock import patch
 
-import card
-from codex_usage import parse_usage
-from github_profile import publish
 from tests.test_data import sample
+from tokenquilt import card
+from tokenquilt.codex_usage import parse_usage
+from tokenquilt.github_profile import publish
 
 
-@patch("github_profile.github")
+@patch("tokenquilt.github_profile.github")
 class Publishing(unittest.TestCase):
     def setUp(self):
         self.user = {"login": "dev", "id": 123}

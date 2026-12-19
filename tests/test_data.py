@@ -9,10 +9,10 @@ from pathlib import Path
 from unittest.mock import patch
 from xml.etree import ElementTree
 
-import card
-from claude_usage import ClaudeCode, read_claude
-from codex_usage import parse_usage, read_chatgpt
 from examples.generate import examples
+from tokenquilt import card
+from tokenquilt.claude_usage import ClaudeCode, claude_session
+from tokenquilt.codex_usage import parse_usage, read_chatgpt
 
 
 def sample():
@@ -99,7 +99,7 @@ class CodexTests(unittest.TestCase):
             result = {"userId": "user", "workspaceRouting": {"chatgptAccountId": workspace}}
             return json.dumps({"id": n, "result": result}) + "\n"
 
-        with patch("codex_usage.subprocess.Popen") as popen:
+        with patch("tokenquilt.codex_usage.subprocess.Popen") as popen:
             server = popen.return_value.__enter__.return_value
             server.stdin = io.StringIO()
             server.stdout = io.StringIO(reply(1, "") + reply(2, "one") + reply(3, "") + reply(4, "two"))
@@ -138,7 +138,8 @@ class ClaudeTests(unittest.TestCase):
         return json.dumps(row) + "\n"
 
     def read(self, save=False):
-        return read_claude(self.projects, self.today, self.archive, save=save)
+        with claude_session(self.projects, self.today, self.archive, save=save) as result:
+            return result
 
     def test_preview_reads_subagents_once_and_does_not_persist(self):
         sub = self.projects / "session/subagents"
@@ -178,5 +179,8 @@ class ClaudeTests(unittest.TestCase):
     def test_mixing_folders_is_rejected(self):
         self.log.write_text(self.line())
         self.read(True)
-        with self.assertRaisesRegex(ValueError, "another folder"):
-            read_claude(self.root, self.today, self.archive)
+        with (
+            self.assertRaisesRegex(ValueError, "another folder"),
+            claude_session(self.root, self.today, self.archive),
+        ):
+            self.fail("Mixed origins")
