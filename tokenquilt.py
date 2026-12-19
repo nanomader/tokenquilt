@@ -1,21 +1,23 @@
-#!/usr/bin/env python3
-"""Read a ChatGPT activity card locally and sync it to a GitHub profile."""
+"""Preview a GitHub activity banner or publish it daily from your Mac."""
 
 import argparse
-import base64
 import hashlib
 import json
 import os
-from pathlib import Path
 import plistlib
-import re
 import shutil
+import sqlite3
 import subprocess
 import sys
-import threading
-from datetime import datetime, timedelta
+import tempfile
+from datetime import date, datetime, timedelta
+from pathlib import Path
 
-from card import MARKER, render
+from card import render
+from claude_usage import read_claude
+from codex_usage import read_chatgpt
+from github_profile import publish, validate_owner
+from version import VERSION
 
 HOME = Path.home()
 APP = HOME / "Library/Application Support/TokenQuilt"
@@ -24,112 +26,87 @@ PLIST = HOME / "Library/LaunchAgents" / f"{LABEL}.plist"
 CONFIG = APP / "account.json"
 LAST = APP / "last-success"
 LOG = APP / "error.log"
-FILES = ("card.py", "tokenquilt.py")
+ARCHIVE = APP / "claude.sqlite3"
+FILES = (
+    "card.py",
+    "tokenquilt.py",
+    "github_profile.py",
+    "codex_usage.py",
+    "claude_usage.py",
+    "version.py",
+    "icons/codex.svg",
+    "icons/claude.svg",
+    "icons/LICENSE",
+    "LICENSE",
+)
+SOURCES = ("codex", "claude", "both")
 
 
-def identity(response):
-    user = response.get("userId")
-    workspace = (response.get("workspaceRouting") or {}).get("chatgptAccountId")
-    if not user or not workspace:
-        raise ValueError("Update Codex CLI and sign in with ChatGPT using codex login.")
-    return hashlib.sha256(f"{user}\n{workspace}".encode()).hexdigest()
+def load_settings():
+    if not CONFIG.exists():
+        return {}
+    settings = json.loads(CONFIG.read_text())
+    # Installations before 1.1 only had an owner and a Codex account.
+    settings.setdefault("source", "codex")
+    settings.setdefault("days", 365)
+    if settings["source"] not in SOURCES or settings["days"] not in (90, 365):
+        raise ValueError("Invalid calendar settings. Run install again.")
+    if settings["source"] != "claude" and not settings.get("account"):
+        raise ValueError("Missing workspace binding. Uninstall and set up TokenQuilt again.")
+    if settings["source"] != "codex" and not settings.get("projects"):
+        raise ValueError("Missing Claude Code directory. Uninstall and set up TokenQuilt again.")
+    return settings
 
 
-def activity(expected=None):
-    """Use Codex's own authentication. No prompts, conversations or token files."""
-    with subprocess.Popen(
-        ["codex", "app-server", "--stdio"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-        stderr=subprocess.DEVNULL, text=True, cwd=HOME
-    ) as server:
-        def request(method, n=None, params=None):
-            data = {"method": method}
-            if n is not None:
-                data["id"] = n
-            if params is not None:
-                data["params"] = params
-            print(json.dumps(data), file=server.stdin, flush=True)
-            if n is None:
-                return
-            for line in server.stdout:
-                response = json.loads(line)
-                if response.get("id") == n:
-                    if "result" in response:
-                        return response["result"]
-                    break
-            raise ValueError(f"Codex could not complete {method}. Check codex login status and your connection.")
+def claude_projects():
+    return (Path(os.environ.get("CLAUDE_CONFIG_DIR") or HOME / ".claude") / "projects").resolve()
 
-        timer = threading.Timer(45, server.kill)
-        timer.start()
+
+def collect(source, days, previous, *, save=False, scheduled=False):
+    """Select providers before reading any data. Never fall back to another source."""
+    if source not in SOURCES:
+        raise ValueError("Unknown source.")
+    settings = dict(previous, source=source, days=days)
+    codex = claude = None
+    today = date.today()
+    if source in ("codex", "both"):
+        settings["account"], codex = read_chatgpt(previous.get("account"))
+    if source in ("claude", "both"):
+        # launchd may have a different environment from the original shell.
+        projects = Path(previous["projects"]) if scheduled else claude_projects()
+        if previous.get("projects", str(projects)) != str(projects):
+            raise ValueError("Claude directory changed. Switch back or uninstall before changing sources.")
+        settings["projects"] = str(projects)
+        claude = read_claude(projects, today, ARCHIVE, save=save)
+    return settings, render(codex, claude, period=days, today=today)
+
+
+def replace_file(path, data):
+    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as tmp:
         try:
-            request("initialize", 1, {"clientInfo": {"name": "tokenquilt", "version": "1.0"}})
-            request("initialized")
-            account = identity(request("account/read", 2, {}))
-            if expected and account != expected:
-                raise ValueError("Codex account or workspace changed. Switch back before syncing.")
-            usage = request("account/usage/read", 3)
-            if account != identity(request("account/read", 4, {})):
-                raise ValueError("Codex account changed while reading usage. Try again.")
-            return account, render(usage)
+            tmp.write(data)
+            tmp.flush()
+            os.replace(tmp.name, path)
         finally:
-            timer.cancel()
-            server.stdin.close()
-            try:
-                server.wait(timeout=3)
-            except subprocess.TimeoutExpired:
-                server.kill()
+            Path(tmp.name).unlink(missing_ok=True)
 
 
-def github(path, body=None, optional=False):
-    args = ["gh", "api", "--hostname", "github.com", path]
-    if body is not None:
-        args += ["--method", "PUT", "--input", "-"]
-    result = subprocess.run(args, input=json.dumps(body) if body else None,
-                            capture_output=True, text=True, timeout=40, cwd=HOME)
-    if result.returncode:
-        if optional and "HTTP 404" in result.stderr:
-            return None
-        status = re.search(r"HTTP \d{3}", result.stderr)
-        code = status[0] if status else "request failed"
-        raise ValueError(f"GitHub {code} at {path}. Check gh auth status and profile repository access.")
-    return json.loads(result.stdout)
-
-
-def publish(owner, svg):
-    user = github("user")
-    if user["login"].lower() != owner.lower():
-        raise ValueError("GitHub account changed. Switch back with gh auth switch.")
-    repo = f"repos/{owner}/{owner}"
-    info = github(repo)
-    if info["private"] or info["full_name"].lower() != f"{owner}/{owner}".lower():
-        raise ValueError("Expected a public GitHub profile repository matching your login.")
-    path = repo + "/contents/tokenquilt.svg"
-    old = github(path, optional=True)
-    committer = {"name": owner, "email": f"{user['id']}+{owner}@users.noreply.github.com"}
-    author = {"name": "TokenQuilt", "email": "sync@tokenquilt.invalid"}
-    body = {"message": "Update ChatGPT token activity", "author": author, "committer": committer,
-            "content": base64.b64encode(svg.encode()).decode()}
-    if old is not None:
-        previous = base64.b64decode(old["content"]).decode()
-        if previous == svg:
-            return "Card already current"
-        if old.get("type") != "file" or MARKER not in previous:
-            raise ValueError("Another tokenquilt.svg exists. Move it before publishing.")
-        body["sha"] = old["sha"]
-    github(path, body)
-    return f"Updated https://github.com/{owner}/{owner}/blob/{info['default_branch']}/tokenquilt.svg"
+def update_period():
+    # Keep retrying until the first success after 8 am local time.
+    return (datetime.now() - timedelta(hours=8)).date().isoformat()
 
 
 def sync(daily=False):
-    # At login and ten minutes past each hour, skip work after the first success.
-    period = (datetime.now() - timedelta(hours=8)).date().isoformat()
+    period = update_period()
     if daily and LAST.exists() and LAST.read_text() == period:
         return
-    if not CONFIG.exists():
+    settings = load_settings()
+    if not settings:
         raise ValueError("Run install with your GitHub login first.")
-    settings = json.loads(CONFIG.read_text())
-    _, svg = activity(settings["account"])
+    _, svg = collect(settings["source"], settings["days"], settings, save=True, scheduled=True)
     print(publish(settings["owner"], svg))
-    LAST.write_text(period)
+    replace_file(LAST, period.encode())
     LOG.write_text("")
 
 
@@ -144,56 +121,96 @@ def unload():
     return domain
 
 
-def install(owner):
-    if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9-]{0,38}", owner):
-        raise ValueError("Use your GitHub login, for example octocat.")
-    previous = json.loads(CONFIG.read_text()) if CONFIG.exists() else {}
+def agent_settings(source):
+    executables = ["gh"] if source == "claude" else ["codex", "gh"]
+    paths = []
+    for executable in executables:
+        path = shutil.which(executable)
+        if not path:
+            raise ValueError(f"Install {executable} and sign in first.")
+        paths.append(str(Path(path).parent))
+    # A stable Homebrew symlink survives patch upgrades of the same interpreter.
+    python = shutil.which("python3")
+    if not python or not Path(python).samefile(sys.executable):
+        python = sys.executable
+    paths.extend(["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin"])
+    return plistlib.dumps(
+        {
+            "Label": LABEL,
+            "RunAtLoad": True,
+            "StartCalendarInterval": {"Minute": 10},
+            "ProgramArguments": [python, "-E", "-s", "-B", str(APP / "tokenquilt.py"), "daily"],
+            "EnvironmentVariables": {"PATH": ":".join(dict.fromkeys(paths))},
+            "StandardErrorPath": str(LOG),
+        }
+    )
+
+
+def install(owner, source, days, expected=None):
+    validate_owner(owner)
+    previous = load_settings()
     if previous.get("owner", owner).lower() != owner.lower():
         raise ValueError("A different GitHub login is configured. Uninstall first.")
-    account, svg = activity(previous.get("account"))
-    print(publish(owner, svg))
+    plist = agent_settings(source)
     APP.mkdir(parents=True, mode=0o700, exist_ok=True)
-    PLIST.parent.mkdir(parents=True, exist_ok=True)
-    domain = unload()
-    for filename in FILES:
-        shutil.copyfile(Path(__file__).with_name(filename), APP / filename)
-    CONFIG.write_text(json.dumps({"owner": owner, "account": account}))
-    paths = [str(Path(shutil.which(exe)).parent) for exe in ("codex", "gh")]
-    python = shutil.which("python3") or sys.executable
-    PLIST.write_bytes(plistlib.dumps({
-        "Label": LABEL, "RunAtLoad": True, "StartCalendarInterval": {"Minute": 10},
-        "ProgramArguments": [python, "-B", str(APP / "tokenquilt.py"), "daily"],
-        "EnvironmentVariables": {"PATH": ":".join(paths + ["/usr/bin", "/bin", "/usr/sbin", "/sbin"])},
-        "StandardErrorPath": str(LOG),
-    }))
-    launchctl("bootstrap", domain, str(PLIST))
-    print("Daily updates enabled. Add ![ChatGPT token activity](tokenquilt.svg) to your profile README.")
+    settings, svg = collect(source, days, previous, save=True)
+    if expected and hashlib.sha256(svg.encode()).hexdigest() != expected:
+        raise ValueError("Activity changed since the preview. Preview again before publishing.")
+    settings["owner"] = owner
+    root = Path(__file__).parent
+    files = {name: (root / name).read_bytes() for name in FILES}
+    print(publish(owner, svg))
+    try:
+        domain = unload()
+        for name, contents in files.items():
+            replace_file(APP / name, contents)
+        replace_file(CONFIG, json.dumps(settings).encode())
+        replace_file(LAST, update_period().encode())
+        replace_file(PLIST, plist)
+        launchctl("bootstrap", domain, str(PLIST))
+    except (OSError, subprocess.SubprocessError) as error:
+        raise ValueError(
+            "The banner is public. Daily updates could not start. Check Login Items in System Settings "
+            f"and publish again to retry. Details: {error}"
+        ) from error
+    print("Daily updates enabled. Add ![Token activity](tokenquilt.svg) to your profile README.")
 
 
 def uninstall():
     unload()
-    for path in [PLIST, CONFIG, LOG, LAST, *(APP / f for f in FILES)]:
+    for path in [PLIST, CONFIG, LOG, LAST, ARCHIVE, *(APP / f for f in FILES)]:
         path.unlink(missing_ok=True)
-    if APP.exists() and not any(APP.iterdir()):
-        APP.rmdir()
-    print("Daily updates disabled. The GitHub card is unchanged.")
+    for folder in (APP / "icons", APP):
+        if folder.is_dir() and not any(folder.iterdir()):
+            folder.rmdir()
+    print("Local updates and saved counts removed. The GitHub card is unchanged.")
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    sub = parser.add_subparsers(dest="action", required=True)
-    sub.add_parser("preview", help="Print the SVG locally without publishing it")
-    sub.add_parser("install", help="Publish the card and enable daily updates").add_argument("owner")
-    sub.add_parser("sync", help="Refresh the installed card now")
-    sub.add_parser("daily", help="Refresh only if due")
-    sub.add_parser("uninstall", help="Remove the local schedule and settings")
+    parser.add_argument("--version", action="version", version=VERSION)
+    commands = parser.add_subparsers(dest="action", required=True)
+    for command, help_text in (
+        ("preview", "Print a local SVG"),
+        ("install", "Publish and enable daily updates"),
+    ):
+        sub = commands.add_parser(command, help=help_text)
+        if command == "install":
+            sub.add_argument("owner", help="Your GitHub login")
+            sub.add_argument("--expected-preview", help=argparse.SUPPRESS)
+        sub.add_argument("--source", choices=SOURCES, default="codex", help="Default is codex (ChatGPT)")
+        sub.add_argument("--days", type=int, choices=(365, 90), default=365)
+    commands.add_parser("sync", help="Refresh the installed card now")
+    commands.add_parser("daily", help="Refresh only if due")
+    commands.add_parser("uninstall", help="Remove the local schedule and saved counts")
     args = parser.parse_args()
     if args.action == "preview":
-        print(activity()[1], end="")
+        _, svg = collect(args.source, args.days, load_settings())
+        print(svg, end="")
     elif sys.platform != "darwin":
         parser.error("The scheduled updater requires macOS.")
     elif args.action == "install":
-        install(args.owner)
+        install(args.owner, args.source, args.days, args.expected_preview)
     elif args.action == "uninstall":
         uninstall()
     else:
@@ -204,5 +221,9 @@ if __name__ == "__main__":
     os.umask(0o077)
     try:
         main()
-    except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as error:
+    except FileNotFoundError as error:
+        if error.filename in ("gh", "codex"):
+            sys.exit(f"Install {error.filename} and sign in first. See the TokenQuilt setup guide.")
+        sys.exit(f"TokenQuilt could not find a required file. Run install again. {error}")
+    except (OSError, ValueError, KeyError, TypeError, sqlite3.Error, subprocess.SubprocessError) as error:
         sys.exit(f"TokenQuilt ({datetime.now():%Y-%m-%d %H:%M}): {error}")
