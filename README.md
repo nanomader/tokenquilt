@@ -40,6 +40,8 @@ All six examples use fictional data.
 
 ## Setup
 
+If Homebrew requests trust, review [the formula](https://github.com/nanomader/homebrew-tap/blob/main/Formula/tokenquilt.rb). To approve just TokenQuilt, run `brew trust --formula nanomader/tap/tokenquilt` and retry the install.
+
 Homebrew installs Python and [GitHub CLI](https://cli.github.com/). Run `gh auth login` and create a public [profile repository](https://docs.github.com/en/account-and-profile/how-tos/profile-customization/managing-your-profile-readme) named after your GitHub login.
 
 * **ChatGPT** needs [Codex CLI](https://learn.chatgpt.com/docs/codex/cli) signed in with `codex login`.

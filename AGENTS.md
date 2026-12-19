@@ -1,6 +1,6 @@
 # TokenQuilt for coding agents
 
-Use the installed `tokenquilt` command. Install with `brew install nanomader/tap/tokenquilt` if needed. No desktop app or interactive input is required by TokenQuilt.
+Use the installed `tokenquilt` command. Install with `brew install nanomader/tap/tokenquilt` if needed. If Homebrew needs trust, get approval for this formula alone before running `brew trust --formula nanomader/tap/tokenquilt`. TokenQuilt itself requires no desktop app or interactive input.
 
 1. Read `tokenquilt status --json`. Confirm the owner and selected data sources. Only select Claude Code when requested. Its local logs can span accounts.
 2. Run `tokenquilt preview --source codex --days 365 -o preview.svg --json` with the requested options. Inspect the SVG and retain the returned `sha256`.
