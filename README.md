@@ -4,9 +4,14 @@
 
 Show activity from **ChatGPT**, **Claude Code** or both in one GitHub profile banner. Preview it locally, then let your Mac refresh it daily. Free, with no hosted service.
 
-```sh
-brew install nanomader/tap/tokenquilt
-tokenquilt preview -o preview.svg
+**Paste this into your coding agent**
+
+```text
+Install TokenQuilt and set it up for my GitHub profile.
+Follow https://github.com/nanomader/tokenquilt/blob/main/AGENTS.md
+Ask me to choose ChatGPT, Claude Code or both, and 90 or 365 days.
+Show me the banner and GitHub username. Once I approve, publish the
+banner, add it to my profile README and enable daily updates.
 ```
 
 [Setup](#setup) · [Use with an agent](#use-with-an-agent) · [Live ChatGPT example](https://github.com/nanomader)
@@ -39,6 +44,10 @@ tokenquilt preview -o preview.svg
 All six examples use fictional data.
 
 ## Setup
+
+```sh
+brew install nanomader/tap/tokenquilt
+```
 
 If Homebrew requests trust, review [the formula](https://github.com/nanomader/homebrew-tap/blob/main/Formula/tokenquilt.rb). To approve just TokenQuilt, run `brew trust --formula nanomader/tap/tokenquilt` and retry the install.
 
