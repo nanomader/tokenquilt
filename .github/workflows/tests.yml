@@ -1,0 +1,27 @@
+name: Tests
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-latest, python: python3 }
+          # Apple's own Python 3.9, the oldest supported version
+          - { os: macos-latest, python: /usr/bin/python3 }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+      - run: ${{ matrix.python }} --version
+      - run: ${{ matrix.python }} -B -m unittest -v
+      - name: Check that the examples are reproducible
+        run: |
+          ${{ matrix.python }} -B examples/generate.py
+          git diff --exit-code -- examples
