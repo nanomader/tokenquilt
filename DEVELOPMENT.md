@@ -12,11 +12,17 @@ The CLI tests use a temporary home and simulated Codex, GitHub and launchd comma
 
 ## Verify duplicate handling
 
-A Claude message can appear in several files or several stages of streaming. For each message ID, keep the observation with the largest total. Resolve ties by output count, then by date. This assumes a given message ID identifies one response.
+Claude messages, Antigravity responses and Grok turns each have their own archive. For each ID in one archive, keep the observation with the largest total. Resolve ties by output count, then by date. This assumes a given message ID identifies one response.
 
 [Replay.lean](verification/Replay.lean) proves that repetition, order and grouping cannot change the chosen observation, and that replaying a batch preserves the result. The checker compares the actual SQLite statement with that rule on 2,304 pairs of observations. The proof covers the rule only. Parsing and storage are tested separately.
 
 With Lean 4.28.0 on your path, run `python3 -B verification/check.py`. Set `LEAN` to an absolute executable path if needed. The CLI does not require Lean.
+
+## Check provider formats
+
+Compare a completed Grok Build turn in `usage.json` with `grok usage SESSION_ID`. Use the saved total once. For Antigravity CLI, compare the sum of step input and output with `agy --output-format json` for the same conversation. The local protobuf fields are internal. See the [step metadata notes](https://github.com/volobado/antigravity-gemini-usage-widget/blob/main/docs/ARCHITECTURE.md#token-counts-are-in-antigravitys-conversation-files-not-in-the-quota-api). The reader checks that the two output parts equal the output total.
+
+Codex reports dated totals. Replaying a date replaces its value for that account, including downward corrections. Missing dates retain their previous values. The combined current streak can end today or yesterday. A later gap resets it.
 
 ## Build the CLI
 
@@ -29,7 +35,7 @@ python3 -B tools/build.py "$out/tokenquilt"
 TOKENQUILT_TEST_BIN="$out/tokenquilt" python3 -B -m unittest tests.test_lifecycle
 ```
 
-For a local install without Homebrew, copy the executable to a permanent directory on your PATH before setup. A scheduled job invokes that same path. On Linux, use `setup LOGIN --manual --publish` and schedule `tokenquilt daily` yourself.
+For a local install without Homebrew, copy the executable to a permanent directory on your PATH before setup. A scheduled job invokes that same path. On Linux, use `setup LOGIN --manual --publish` and schedule `tokenquilt daily` hourly.
 
 ## Release checks
 

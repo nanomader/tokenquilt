@@ -5,7 +5,7 @@ import json
 import subprocess
 import threading
 from dataclasses import dataclass
-from datetime import date
+from datetime import date, datetime, timedelta
 from pathlib import Path
 
 from tokenquilt import VERSION
@@ -77,7 +77,7 @@ def request(server, method, request_id=None, params=None):
     raise ValueError(f"Codex could not complete {method}. Check codex login status and your connection.")
 
 
-def read_chatgpt(expected=None):
+def read_chatgpt(approved=None):
     with subprocess.Popen(
         ["codex", "app-server", "--stdio"],
         stdin=subprocess.PIPE,
@@ -92,8 +92,10 @@ def read_chatgpt(expected=None):
             request(server, "initialize", 1, {"clientInfo": {"name": "tokenquilt", "version": VERSION}})
             request(server, "initialized")
             account = identity(request(server, "account/read", 2, {}))
-            if expected and account != expected:
-                raise ValueError("Codex account or workspace changed. Switch back before syncing.")
+            if approved is not None and account not in approved:
+                raise ValueError(
+                    "Codex account or workspace changed. Switch back or approve with tokenquilt account add."
+                )
             usage = request(server, "account/usage/read", 3)
             if account != identity(request(server, "account/read", 4, {})):
                 raise ValueError("Codex account changed while reading usage. Try again.")
@@ -105,3 +107,47 @@ def read_chatgpt(expected=None):
                 server.wait(timeout=3)
             except subprocess.TimeoutExpired:
                 server.kill()
+
+
+def capture(accounts, *, enroll=False):
+    """Replace observed days for one identity. Missing dates are not corrections."""
+    key, stats = read_chatgpt(None if enroll else accounts)
+    previous = accounts.get(key) or {}
+    daily = dict(previous.get("daily", {}))
+    daily.update({day.isoformat(): n for day, n in stats.daily.items()})
+    accounts[key] = {
+        "daily": daily,
+        "lifetime": stats.lifetime,
+        "minutes": stats.longest_task_minutes,
+        "seen": datetime.now().astimezone().isoformat(timespec="seconds"),
+    }
+    return stats
+
+
+class WaitingForAccount(ValueError):
+    """An approved account does not yet have a snapshot."""
+
+
+def combined(accounts, today):
+    """Compute peaks and streaks across known dates, including overlapping days."""
+    daily = {}
+    lifetime = minutes = 0
+    for snapshot in accounts.values():
+        if not snapshot:
+            raise WaitingForAccount(
+                "Waiting for each approved Codex account to be read once. Sign in to it and retry."
+            )
+        lifetime += count(snapshot["lifetime"])
+        minutes = max(minutes, count(snapshot["minutes"]))
+        for key, n in snapshot["daily"].items():
+            day = date.fromisoformat(key)
+            daily[day] = daily.get(day, 0) + count(n)
+    previous = None
+    longest = streak = 0
+    for day in sorted(d for d, n in daily.items() if n and d <= today):
+        streak = streak + 1 if previous == day - timedelta(days=1) else 1
+        longest = max(longest, streak)
+        previous = day
+    if not previous or previous < today - timedelta(days=1):
+        streak = 0
+    return ChatGPT(daily, lifetime, max(daily.values()), minutes, longest, streak)

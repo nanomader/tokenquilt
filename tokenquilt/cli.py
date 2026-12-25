@@ -1,4 +1,4 @@
-"""Publish a ChatGPT or Claude Code activity banner on your GitHub profile."""
+"""Publish coding agent activity on your GitHub profile."""
 
 import argparse
 import json
@@ -45,12 +45,21 @@ def parser():
     setup.add_argument("--expected-preview", metavar="SHA256", help="Require a matching preview digest")
     setup.add_argument("--manual", action="store_true", help="Use tokenquilt sync without a Mac schedule")
     for sub in (preview, setup):
-        sub.add_argument("--source", choices=updater.SOURCES, help="Saved source or codex (ChatGPT)")
+        sub.add_argument(
+            "--source",
+            type=updater.source_list,
+            metavar="LIST",
+            help="Comma separated sources from codex,claude,agy,grok",
+        )
         sub.add_argument("--days", type=int, choices=(365, 90), help="Saved period or 365")
+    account = command("account", "Approve the current Codex workspace for the public banner")
+    account.add_argument(
+        "operation", choices=("add",), help="Save its counts and include them in future updates"
+    )
     command("status", "Show saved options and schedule without reading usage or contacting GitHub")
     sync = command("sync", "Refresh the configured banner on GitHub")
     sync.add_argument("--dry-run", action="store_true", help="Report changes without publishing")
-    command("daily", "Refresh the configured banner only when due")
+    command("daily", "Collect Codex usage now and publish only when due")
     command("uninstall", "Remove local settings, saved counts and schedule. Leave GitHub unchanged.")
     return cli
 
@@ -65,6 +74,13 @@ def run(args):
     if action == "preview":
         result, svg = updater.preview(args.source, args.days, args.output)
         return result, f"Saved {args.output}" if args.output else svg
+    if action == "account":
+        with updater.exclusive():
+            result = updater.add_account()
+        return result, (
+            f"Tracking {result['codex_accounts']} Codex accounts for {result['owner']}. "
+            "The next publication will include their combined usage."
+        )
     if action == "uninstall":
         with updater.exclusive():
             return updater.uninstall(), "Removed local updater and counts. GitHub is unchanged."
@@ -81,6 +97,8 @@ def run(args):
             )
         else:
             result = updater.sync(daily=action == "daily", dry_run=not apply)
+    if result["change"] == "waiting":
+        return result, "Waiting for the other approved account. Your public banner is unchanged."
     if result["change"] == "skipped":
         return result, "Already refreshed today."
     label = {"unchanged": "Card already current", "create": "Created banner", "update": "Updated banner"}

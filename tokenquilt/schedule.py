@@ -48,7 +48,7 @@ def agent(source):
     tools = ["gh"]
     if zipapp.get_interpreter(runner_path()) == "/usr/bin/env python3":
         tools.append("python3")
-    if source != "claude":
+    if "codex" in source.split(","):
         tools.append("codex")
     paths = []
     for tool in tools:
@@ -89,7 +89,7 @@ def status():
     match = re.search(r"last exit code = (\d+)", job.stdout)
     return {
         "scheduled": job.returncode == 0,
-        "runner": args[0] if len(args) == 2 and args[1] == "daily" else "legacy",
+        "runner": args[0] if len(args) == 2 and args[1] == "daily" else None,
         "last_exit": int(match[1]) if match else None,
     }
 

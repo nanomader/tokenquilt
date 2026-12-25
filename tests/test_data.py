@@ -11,7 +11,7 @@ from xml.etree import ElementTree
 
 from examples.generate import examples
 from tokenquilt import card
-from tokenquilt.claude_usage import ClaudeCode, claude_session
+from tokenquilt.archive import LocalUsage, local_session, observations
 from tokenquilt.codex_usage import parse_usage, read_chatgpt
 
 
@@ -64,14 +64,14 @@ class CalendarTests(unittest.TestCase):
     def test_rolling_window_is_inclusive_and_sources_stay_separate(self):
         end = date(2024, 3, 4)
         counts = {end: 9_000_000, end - timedelta(days=89): 3_000_000, end - timedelta(days=90): 444_000_000}
-        svg = card.render(parse_usage(sample()), ClaudeCode(counts, 99), period=90, today=end)
+        svg = card.render(parse_usage(sample()), LocalUsage(counts, 99), period=90, today=end)
         self.assertIn("Tokens in 90 days 12M", svg)
         self.assertIn("Tokens in 90 days 20.1M", svg)
         self.assertNotIn("444M", svg)
         self.assertNotIn("Lifetime", svg)
 
     def test_no_recent_activity_is_valid(self):
-        chart = ClaudeCode({date(2024, 1, 1): 3}, 1)
+        chart = LocalUsage({date(2024, 1, 1): 3}, 1)
         svg = card.render(claude=chart, period=90, today=date(2024, 8, 1))
         self.assertIn("Active days 0", svg)
         self.assertNotIn("Codex", svg)
@@ -138,7 +138,9 @@ class ClaudeTests(unittest.TestCase):
         return json.dumps(row) + "\n"
 
     def read(self, save=False):
-        with claude_session(self.projects, self.today, self.archive, save=save) as result:
+        with local_session(
+            self.projects, self.today, self.archive, observations, "Claude Code", save=save
+        ) as result:
             return result
 
     def test_preview_reads_subagents_once_and_does_not_persist(self):
@@ -146,7 +148,7 @@ class ClaudeTests(unittest.TestCase):
         sub.mkdir(parents=True)
         (sub / "sub.jsonl").write_text(self.line() + self.line("second"))
         self.log.write_text(self.line(output=2) + self.line() + '{"usage":')
-        self.assertEqual(self.read(), ClaudeCode({self.today: 224}, 18))
+        self.assertEqual(self.read(), LocalUsage({self.today: 224}, 18))
         self.assertFalse(self.archive.exists())
 
     def test_replay_expiration_and_private_storage(self):
@@ -181,6 +183,6 @@ class ClaudeTests(unittest.TestCase):
         self.read(True)
         with (
             self.assertRaisesRegex(ValueError, "another folder"),
-            claude_session(self.root, self.today, self.archive),
+            local_session(self.root, self.today, self.archive, observations, "Claude Code"),
         ):
             self.fail("Mixed origins")

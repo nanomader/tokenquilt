@@ -9,7 +9,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from tokenquilt.claude_usage import UPSERT
+from tokenquilt.archive import UPSERT
 
 
 def reading(t, o, d):

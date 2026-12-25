@@ -1,3 +1,3 @@
-"""Generate a GitHub activity banner from ChatGPT and Claude Code."""
+"""Generate a GitHub activity banner from coding agent usage."""
 
-VERSION = "2.0.0"
+VERSION = "3.0.0"

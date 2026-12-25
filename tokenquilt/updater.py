@@ -5,21 +5,21 @@ import hashlib
 import json
 import os
 import subprocess
-from contextlib import contextmanager, nullcontext
+from contextlib import ExitStack, contextmanager
 from datetime import date, datetime, timedelta
 from pathlib import Path
 
 from . import schedule
-from .card import MARKER, render
-from .claude_usage import claude_session
-from .codex_usage import read_chatgpt
+from .archive import local_session, observations
+from .card import MARKER, PROVIDERS, render
+from .codex_usage import WaitingForAccount, capture, combined
 from .github_profile import publish, validate_owner
+from .local_usage import agy_observations, grok_observations
 from .schedule import LOG, STATE, write_atomic
 
-CONFIG = STATE / "account.json"
+CONFIG = STATE / "settings.json"
 LAST = STATE / "last-success"
-ARCHIVE = STATE / "claude.sqlite3"
-SOURCES = ("codex", "claude", "both")
+READERS = {"claude": observations, "agy": agy_observations, "grok": grok_observations}
 SNIPPET = "[![Token activity](tokenquilt.svg)](https://github.com/nanomader/tokenquilt)"
 
 
@@ -38,21 +38,30 @@ def exclusive(*, wait=False):
         os.close(handle)
 
 
+def source_list(value):
+    names = value.split(",")
+    if len(set(names)) != len(names) or not set(names) <= PROVIDERS.keys():
+        raise ValueError("Choose each source once from codex,claude,agy,grok.")
+    return ",".join(key for key in PROVIDERS if key in names)
+
+
 def load_settings():
     if not CONFIG.exists():
         return {}
     saved = json.loads(CONFIG.read_text())
-    # Version 1.0 stored only the owner and the workspace fingerprint.
     validate_owner(saved["owner"])
-    saved.setdefault("source", "codex")
-    saved.setdefault("days", 365)
-    if saved["source"] not in SOURCES or saved["days"] not in (90, 365):
+    sources = source_list(saved["source"]).split(",")
+    if saved["days"] not in (90, 365):
         raise ValueError("Invalid calendar settings. Check the TokenQuilt configuration.")
-    if saved["source"] != "claude" and not saved.get("account"):
-        raise ValueError("Missing workspace binding. Run tokenquilt uninstall and set up again.")
-    if saved["source"] != "codex" and not saved.get("projects"):
-        raise ValueError("Missing Claude directory. Run tokenquilt uninstall and set up again.")
+    if "codex" in sources and not saved["accounts"]:
+        raise ValueError("Missing Codex accounts. Set up TokenQuilt again.")
+    if any(key not in saved["folders"] for key in sources if key in READERS):
+        raise ValueError("Missing local records folder. Set up TokenQuilt again.")
     return saved
+
+
+def save_settings(settings):
+    write_atomic(CONFIG, json.dumps(settings).encode())
 
 
 def public_settings(settings):
@@ -61,7 +70,6 @@ def public_settings(settings):
 
 
 def period():
-    # The first successful run after 8 am local time covers this update period.
     return (datetime.now() - timedelta(hours=8)).date().isoformat()
 
 
@@ -71,41 +79,89 @@ def last_success():
 
 def status():
     settings = load_settings()
-    last = last_success()
+    last = last_success() if settings else None
+    accounts = settings.get("accounts", {})
     return dict(
         public_settings(settings),
         **schedule.status(),
         configured=bool(settings),
         last_success=last,
         due=bool(settings) and last != period(),
+        codex_accounts=len(accounts),
+        waiting_for_accounts=sum(not entry for entry in accounts.values()),
+        last_reads=[entry["seen"] if entry else None for entry in accounts.values()],
     )
 
 
+def add_account():
+    settings = load_settings()
+    if "codex" not in settings.get("source", "").split(","):
+        raise ValueError("Set up a banner with codex before adding another account.")
+    accounts = settings["accounts"]
+    previous = len(accounts)
+    capture(accounts, enroll=True)
+    save_settings(settings)
+    return {"added": len(accounts) > previous, "codex_accounts": len(accounts), "owner": settings["owner"]}
+
+
+def folder(name, settings, scheduled):
+    home = Path.home()
+    custom = os.environ.get("CLAUDE_CONFIG_DIR") if name == "claude" else None
+    roots = {
+        "claude": Path(custom or home / ".claude") / "projects",
+        "agy": home / ".gemini/antigravity-cli/conversations",
+        "grok": home / ".grok",
+    }
+    default = roots[name].resolve()
+    path = Path(settings["folders"].setdefault(name, str(default)))
+    if (not scheduled and custom and path != default) or path.resolve() != path:
+        raise ValueError(f"{name} folder changed. Switch back or uninstall before changing folders.")
+    return path
+
+
+def refresh(settings, *, save=False):
+    accounts = settings["accounts"]
+    current = capture(accounts, enroll=not accounts)
+    if save:
+        save_settings(settings)
+    if len(accounts) == 1:
+        return current
+    return combined(accounts, date.today())
+
+
 @contextmanager
-def collect(previous, source=None, days=None, *, save=False, scheduled=False):
-    selected = source or previous.get("source", "codex")
-    settings = dict(previous, source=selected, days=days or previous.get("days", 365))
-    chat = None
-    session = nullcontext()
+def collect(settings, *, save=False, scheduled=False, chat=None):
+    stats = {}
     today = date.today()
-    if selected in ("codex", "both"):
-        settings["account"], chat = read_chatgpt(previous.get("account"))
-    if selected in ("claude", "both"):
-        # launchd has no access to the user's shell environment.
-        custom = os.environ.get("CLAUDE_CONFIG_DIR")
-        default = (Path(custom or Path.home() / ".claude") / "projects").resolve()
-        projects = Path(previous.get("projects", default))
-        if (not scheduled and custom and projects != default) or projects.resolve() != projects:
-            raise ValueError("Claude directory changed. Switch back or uninstall before changing sources.")
-        settings["projects"] = str(projects)
-        session = claude_session(projects, today, ARCHIVE, save=save)
-    with session as claude:
-        svg = render(chat, claude, period=settings["days"], today=today)
-        yield settings, svg, hashlib.sha256(svg.encode()).hexdigest()
+    with ExitStack() as stack:
+        for name in settings["source"].split(","):
+            if name == "codex":
+                stats[name] = chat or refresh(settings)
+            else:
+                stats[name] = stack.enter_context(
+                    local_session(
+                        folder(name, settings, scheduled),
+                        today,
+                        STATE / f"{name}.sqlite3",
+                        READERS[name],
+                        PROVIDERS[name].label,
+                        save=save,
+                    )
+                )
+        svg = render(**stats, period=settings["days"], today=today)
+        yield svg, hashlib.sha256(svg.encode()).hexdigest()
+
+
+def options(source, days):
+    settings = load_settings() or {"accounts": {}, "folders": {}, "source": "codex", "days": 365}
+    settings["source"] = source or settings["source"]
+    settings["days"] = days or settings["days"]
+    return settings
 
 
 def preview(source, days, output):
-    with collect(load_settings(), source, days) as (settings, svg, digest):
+    settings = options(source, days)
+    with collect(settings) as (svg, digest):
         if output:
             if (
                 output.suffix.lower() != ".svg"
@@ -122,19 +178,18 @@ def preview(source, days, output):
 
 def setup(owner, source, days, *, apply, manual, expected):
     validate_owner(owner)
-    previous = load_settings()
-    if previous.get("owner", owner).lower() != owner.lower():
+    settings = options(source, days)
+    if settings.get("owner", owner).lower() != owner.lower():
         raise ValueError("A different GitHub login is configured. Uninstall first.")
-    selected = source or previous.get("source", "codex")
-    plist = None if manual else schedule.agent(selected)
-    with collect(previous, selected, days, save=apply) as (settings, svg, digest):
+    settings["owner"] = owner
+    plist = None if manual else schedule.agent(settings["source"])
+    with collect(settings, save=apply) as (svg, digest):
         if expected is not None and digest != expected:
             raise ValueError("Activity changed since the preview. Preview again before publishing.")
-        settings["owner"] = owner
         result = publish(owner, svg, dry_run=not apply)
     if apply:
         try:
-            write_atomic(CONFIG, json.dumps(settings).encode())
+            save_settings(settings)
             write_atomic(LAST, period().encode())
             write_atomic(LOG, b"")
             schedule.apply(plist)
@@ -156,11 +211,20 @@ def setup(owner, source, days, *, apply, manual, expected):
 def sync(*, daily=False, dry_run=False):
     settings = load_settings()
     if not settings:
-        raise ValueError("Run tokenquilt setup LOGIN first.")
+        raise ValueError("Run tokenquilt setup LOGIN first. Version 3 requires a new setup.")
     window = period()
+    chat = None
+    if "codex" in settings["source"].split(","):
+        # Capture even after today's publication or if GitHub is unavailable.
+        try:
+            chat = refresh(settings, save=not dry_run)
+        except WaitingForAccount:
+            if daily:
+                return {"change": "waiting"}
+            raise
     if daily and last_success() == window:
         return {"change": "skipped", "last_success": window}
-    with collect(settings, save=not dry_run, scheduled=True) as (_, svg, digest):
+    with collect(settings, save=not dry_run, scheduled=True, chat=chat) as (svg, digest):
         result = publish(settings["owner"], svg, dry_run=dry_run)
     if not dry_run:
         write_atomic(LAST, window.encode())
@@ -170,7 +234,7 @@ def sync(*, daily=False, dry_run=False):
 
 def uninstall():
     schedule.stop()
-    for path in (CONFIG, LOG, LAST, ARCHIVE):
+    for path in (CONFIG, LOG, LAST, *(STATE / f"{name}.sqlite3" for name in READERS)):
         path.unlink(missing_ok=True)
     if STATE.is_dir() and not any(STATE.iterdir()):
         STATE.rmdir()

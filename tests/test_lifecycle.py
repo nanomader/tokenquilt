@@ -25,7 +25,8 @@ for line in sys.stdin:
         continue
     result = {}
     if call['method'] == 'account/read':
-        result = {'userId':'dev', 'workspaceRouting':{'chatgptAccountId':'team'}}
+        workspace = (home / 'workspace').read_text() if (home / 'workspace').exists() else 'team'
+        result = {'userId':'dev', 'workspaceRouting':{'chatgptAccountId':workspace}}
     if call['method'] == 'account/usage/read':
         result = json.loads((home / 'usage').read_text())
     print(json.dumps({'id':call['id'], 'result':result}), flush=True)
@@ -93,7 +94,7 @@ class Lifecycle(unittest.TestCase):
             else ".local/share/tokenquilt"
         )
         self.card = home / "published"
-        self.settings = self.app / "account.json"
+        self.settings = self.app / "settings.json"
         self.bin = home / "bin"
         self.bin.mkdir()
         (self.bin / "python3").symlink_to(sys.executable)
@@ -149,7 +150,7 @@ class Lifecycle(unittest.TestCase):
 
     @mac_only
     def test_preview_and_switch_sources(self):
-        args = ["--source", "both", "--days", "90"]
+        args = ["--source", "codex,claude", "--days", "90"]
         preview = self.invoke("preview", *args)
         self.assertFalse(self.app.exists())
         self.assertFalse(self.card.exists())
@@ -188,12 +189,10 @@ class Lifecycle(unittest.TestCase):
         self.assertFalse((self.home / "loaded").exists())
 
     @mac_only
-    def test_legacy_config_retries_until_success_then_skips(self):
+    def test_daily_retries_until_success_then_skips(self):
         self.logs.unlink()
         self.logs.parent.rmdir()
         self.invoke("setup", "dev", "--publish", "--source", "codex", "--days", "365")
-        old = json.loads(self.settings.read_text())
-        self.settings.write_text(json.dumps({"owner": "dev", "account": old["account"]}))
         self.assertFalse((self.app / "claude.sqlite3").exists())
         last = self.app / "last-success"
         last.write_text("yesterday")
@@ -217,13 +216,15 @@ class Lifecycle(unittest.TestCase):
 
     @mac_only
     def test_json_plan_is_read_only_and_digest_controls_publication(self):
-        plan = json.loads(self.invoke("--json", "setup", "dev", "--source", "both", code=0))
+        plan = json.loads(self.invoke("--json", "setup", "dev", "--source", "codex,claude", code=0))
         self.assertTrue(plan["ok"] and plan["dry_run"])
         self.assertEqual(plan["change"], "create")
         self.assertFalse(self.app.exists())
         self.assertFalse(self.card.exists())
         target = self.home / "preview.svg"
-        preview = json.loads(self.invoke("preview", "--json", "--source", "both", "-o", str(target), code=0))
+        preview = json.loads(
+            self.invoke("preview", "--json", "--source", "codex,claude", "-o", str(target), code=0)
+        )
         self.assertEqual(hashlib.sha256(target.read_bytes()).hexdigest(), plan["sha256"])
         self.assertEqual(plan["sha256"], preview["sha256"])
         self.assertFalse((self.home / "loaded").exists())
@@ -234,7 +235,7 @@ class Lifecycle(unittest.TestCase):
                 "dev",
                 "--publish",
                 "--source",
-                "both",
+                "codex,claude",
                 "--expected-preview",
                 plan["sha256"],
                 "--json",
@@ -271,22 +272,6 @@ class Lifecycle(unittest.TestCase):
         self.command.write_text('#!/bin/sh\necho upgraded "$@"\n')
         self.command.chmod(0o755)
         self.assertEqual(self.invoke(daily=True), "upgraded daily\n")
-
-    @mac_only
-    def test_legacy_migration_replaces_only_the_agent(self):
-        self.app.mkdir(parents=True)
-        old = {"owner": "dev", "account": hashlib.sha256(b"dev\nteam").hexdigest()}
-        self.settings.write_text(json.dumps(old))
-        plist = self.home / "Library/LaunchAgents/io.github.nanomader.tokenquilt.plist"
-        plist.parent.mkdir()
-        plist.write_bytes(plistlib.dumps({"ProgramArguments": ["python3", "legacy.py", "daily"]}))
-        (self.home / "loaded").write_text(str(plist))
-        self.assertEqual(json.loads(self.invoke("status", "--json"))["runner"], "legacy")
-        self.invoke("setup", "dev", "--publish")
-        self.assertEqual(json.loads(self.settings.read_text()), dict(old, source="codex", days=365))
-        self.assertEqual(self.invoke(daily=True), "Already refreshed today.\n")
-        self.assertEqual(len(list(plist.parent.iterdir())), 1)
-        self.assertFalse((self.app / "claude.sqlite3").exists())
 
     @mac_only
     def test_manual_schedule_and_locked_updates(self):
@@ -352,9 +337,70 @@ class Lifecycle(unittest.TestCase):
 
     def test_setup_fails_closed_when_workspace_changes(self):
         self.invoke("setup", "dev", "--manual", "--publish")
-        config = json.loads(self.settings.read_text())
-        config["account"] = "different"
-        self.settings.write_text(json.dumps(config))
+        (self.home / "workspace").write_text("different")
         result = json.loads(self.invoke("sync", "--json", code=1))
         self.assertIn("workspace changed", result["error"]["message"])
         self.assertEqual((self.home / "commits").read_text(), "x")
+
+    def test_account_add_collection_publication_and_unknown_workspace(self):
+        self.invoke("setup", "dev", "--manual", "--publish")
+        original = self.card.read_bytes()
+        workspace = self.home / "workspace"
+        workspace.write_text("second")
+        self.invoke("sync", error="tokenquilt account add")
+        report = json.loads(self.invoke("account", "add", "--json"))
+        self.assertTrue(report["added"])
+        self.assertEqual(report["codex_accounts"], 2)
+        self.assertFalse(json.loads(self.invoke("account", "add", "--json"))["added"])
+        before = self.settings.read_bytes()
+        usage = self.home / "usage"
+        usage.write_text(usage.read_text().replace("1234567890", "3000000000"))
+        self.invoke("sync", "--dry-run")
+        self.invoke("preview")
+        self.assertEqual(before, self.settings.read_bytes())
+        offline = self.home / "offline"
+        offline.touch()
+        self.assertIn("Already refreshed", self.invoke("daily"))
+        self.assertIn("3000000000", self.settings.read_text())
+        self.assertEqual(self.card.read_bytes(), original)
+        last = self.app / "last-success"
+        last.unlink()
+        usage.write_text(usage.read_text().replace("3000000000", "4000000000"))
+        self.invoke("daily", error="HTTP 503")
+        self.assertIn("4000000000", self.settings.read_text())
+        offline.unlink()
+        workspace.write_text("team")
+        usage.write_text(usage.read_text().replace("4000000000", "1234567890"))
+        self.invoke("daily")
+        public = self.card.read_text()
+        self.assertIn("Lifetime tokens 5.2B", public)
+        self.assertIn("Peak day 32M", public)
+        for key in json.loads(self.settings.read_text())["accounts"]:
+            self.assertNotIn(key, public)
+            self.assertNotIn(key, self.invoke("status", "--json"))
+        self.assertNotIn("second", self.settings.read_text())
+        self.assertNotIn("Private thread", self.settings.read_text())
+        self.assertEqual(self.settings.stat().st_mode & 0o777, 0o600)
+        workspace.write_text("unknown")
+        saved = self.settings.read_bytes()
+        self.invoke("daily", error="workspace changed")
+        self.assertEqual(saved, self.settings.read_bytes())
+        self.assertEqual((self.home / "commits").read_text(), "xx")
+
+    def test_pending_account_preserves_published_banner(self):
+        self.invoke("setup", "dev", "--manual", "--publish")
+        state = json.loads(self.settings.read_text())
+        state["accounts"][hashlib.sha256(b"dev\nsecond").hexdigest()] = None
+        self.settings.write_text(json.dumps(state))
+        (self.app / "last-success").unlink()
+        self.assertEqual(json.loads(self.invoke("daily", "--json"))["change"], "waiting")
+        self.assertEqual(json.loads(self.invoke("status", "--json"))["waiting_for_accounts"], 1)
+        self.assertEqual((self.home / "commits").read_text(), "x")
+        (self.home / "workspace").write_text("second")
+        self.invoke("daily")
+        self.assertEqual(json.loads(self.invoke("status", "--json"))["waiting_for_accounts"], 0)
+        self.assertEqual((self.home / "commits").read_text(), "xx")
+
+    def test_reject_invalid_sources(self):
+        for source in ["both", "codex,codex", "codex,", "bogus", "all"]:
+            self.invoke("preview", "--source", source, "--json", code=2)

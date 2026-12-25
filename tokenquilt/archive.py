@@ -1,4 +1,4 @@
-"""Local Claude Code counts, including subagents and prompt cache activity."""
+"""Retain local agent counts, deduplicated by message or turn."""
 
 import hashlib
 import json
@@ -12,7 +12,7 @@ TOKEN_FIELDS = ("input_tokens", "cache_creation_input_tokens", "cache_read_input
 
 
 @dataclass(frozen=True)
-class ClaudeCode:
+class LocalUsage:
     daily: dict[date, int]
     output: int
 
@@ -66,10 +66,10 @@ def observations(projects, first_day, last_day):
 
 
 @contextmanager
-def claude_session(projects: Path, today: date, archive: Path, *, save=False):
+def local_session(projects: Path, today: date, archive: Path, reader, label, *, save=False):
     """Retain one year of counts through transcript cleanup. Previews never write."""
     if not projects.is_dir():
-        raise ValueError("No Claude Code projects folder. Run Claude Code on this Mac first.")
+        raise ValueError(f"No {label} records folder. Run {label} on this Mac first.")
     first_day = today - timedelta(days=364)
     db = sqlite3.connect(":memory:")
     try:
@@ -87,13 +87,13 @@ def claude_session(projects: Path, today: date, archive: Path, *, save=False):
                 db.execute("INSERT INTO origin VALUES (?)", (str(projects),))
             elif origin[0] != str(projects):
                 raise ValueError(
-                    "Saved Claude counts belong to another folder. Uninstall before changing it."
+                    f"Saved {label} counts belong to another folder. Uninstall before changing it."
                 )
             db.execute("""CREATE TABLE IF NOT EXISTS usage (
                 message BLOB PRIMARY KEY, tokens INTEGER, output INTEGER, day TEXT
             ) WITHOUT ROWID""")
             db.execute("DELETE FROM usage WHERE day < ?", (first_day.isoformat(),))
-            db.executemany(UPSERT, observations(projects, first_day, today))
+            db.executemany(UPSERT, reader(projects, first_day, today))
             daily = {}
             output = 0
             for day, tokens, generated in db.execute(
@@ -103,10 +103,10 @@ def claude_session(projects: Path, today: date, archive: Path, *, save=False):
                 daily[date.fromisoformat(day)] = tokens
                 output += generated
             if not daily:
-                raise ValueError("No Claude Code usage found in the last year. Check your local sessions.")
+                raise ValueError(f"No {label} usage found in the last year. Check your local sessions.")
         # Do not persist new observations until the caller has checked the exact
         # preview and the destination repository has accepted the banner.
-        yield ClaudeCode(daily, output)
+        yield LocalUsage(daily, output)
         if save:
             with closing(sqlite3.connect(archive)) as destination:
                 db.backup(destination)
